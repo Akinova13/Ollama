@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI-Помощник · Ollama</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Unbounded:wght@400;600;800&family=Onest:wght@300;400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+
+  <!-- SIDEBAR -->
+  <aside class="sidebar">
+    <div class="sidebar-logo">
+      <span class="logo-icon">⬡</span>
+      <span class="logo-text">OllamaDesk</span>
+    </div>
+
+    <div class="sidebar-section">
+      <label class="sidebar-label">Модель</label>
+      <div class="select-wrapper">
+        <select id="modelSelect">
+          <option value="">⟳ Загрузка...</option>
+        </select>
+      </div>
+      <div id="activeModel" class="active-model-badge" style="display:none"></div>
+    </div>
+
+    <div class="sidebar-section">
+      <label class="sidebar-label">Роль</label>
+      <div class="role-list" id="roleList">
+        {% for key, role in roles.items() %}
+        <button class="role-btn {% if key == 'assistant' %}active{% endif %}"
+                data-role="{{ key }}">
+          {{ role.name }}
+        </button>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="sidebar-section">
+      <label class="sidebar-label">
+        Контекст
+        <span class="char-counter" id="charCounter">0 симв.</span>
+      </label>
+      <textarea id="contextText"
+                placeholder="Вставьте текст лекции, инструкции или кода..."></textarea>
+
+      <div class="context-actions">
+        <label class="toggle-label">
+          <input type="checkbox" id="onlyContext" />
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          Только по тексту
+        </label>
+        <div class="context-btns">
+          <label class="btn-icon-small" title="Загрузить .txt файл">
+            📂
+            <input type="file" id="fileInput" accept=".txt" hidden />
+          </label>
+          <button class="btn-icon-small" id="clearContextBtn" title="Очистить текст">✕</button>
+        </div>
+      </div>
+      <div id="noTextWarning" class="warning-msg" style="display:none">
+        ⚠️ Включён режим «только по тексту», но текст не вставлен.
+      </div>
+    </div>
+
+    <div class="sidebar-section sidebar-footer">
+      <button class="btn-danger" id="clearHistoryBtn">🗑 Очистить историю</button>
+    </div>
+  </aside>
+
+  <!-- MAIN -->
+  <main class="main">
+
+    <!-- HEADER -->
+    <header class="topbar">
+      <div class="topbar-title">
+        <span id="topbarRole">Обычный помощник</span>
+        <span class="topbar-sep">·</span>
+        <span id="topbarModel" class="topbar-model">нет модели</span>
+      </div>
+      <button class="btn-help" id="helpToggle">?</button>
+    </header>
+
+    <!-- HELP PANEL -->
+    <div class="help-panel" id="helpPanel" style="display:none">
+      <button class="help-close" id="helpClose">✕</button>
+      <h3>Как пользоваться</h3>
+      <ol>
+        <li>Выберите <b>модель</b> из списка слева (Ollama должен быть запущен).</li>
+        <li>Выберите <b>роль</b> — она определяет поведение ассистента.</li>
+        <li>Вставьте <b>текст</b> лекции, кода или инструкции в поле контекста.</li>
+        <li>Включите <b>«Только по тексту»</b>, чтобы ответы были строго по вставленному материалу.</li>
+        <li>Напишите вопрос и нажмите <b>Отправить</b> или <kbd>Ctrl+Enter</kbd>.</li>
+        <li>Для сброса диалога нажмите <b>Очистить историю</b>.</li>
+      </ol>
+    </div>
+
+    <!-- CHAT -->
+    <div class="chat-area" id="chatArea">
+      <div class="chat-empty" id="chatEmpty">
+        <div class="empty-icon">⬡</div>
+        <p>Начните диалог — задайте первый вопрос</p>
+      </div>
+    </div>
+
+    <!-- INPUT -->
+    <div class="input-bar">
+      <textarea id="questionInput"
+                placeholder="Введите вопрос... (Ctrl+Enter для отправки)"
+                rows="1"></textarea>
+      <button class="send-btn" id="sendBtn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <line x1="22" y1="2" x2="11" y2="13"></line>
+          <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+        </svg>
+      </button>
+    </div>
+
+  </main>
+
+  <script>
+    // ─── State ───────────────────────────────────────────────
+    let currentRole = 'assistant';
+    let currentModel = '';
+    const roleNames = {};
+    {% for key, role in roles.items() %}
+    roleNames['{{ key }}'] = '{{ role.name }}';
+    {% endfor %}
+
+    // ─── Elements ────────────────────────────────────────────
+    const modelSelect    = document.getElementById('modelSelect');
+    const activeModel    = document.getElementById('activeModel');
+    const roleList       = document.getElementById('roleList');
+    const contextText    = document.getElementById('contextText');
+    const charCounter    = document.getElementById('charCounter');
+    const onlyContext    = document.getElementById('onlyContext');
+    const fileInput      = document.getElementById('fileInput');
+    const clearContextBtn= document.getElementById('clearContextBtn');
+    const clearHistoryBtn= document.getElementById('clearHistoryBtn');
+    const noTextWarning  = document.getElementById('noTextWarning');
+    const chatArea       = document.getElementById('chatArea');
+    const chatEmpty      = document.getElementById('chatEmpty');
+    const questionInput  = document.getElementById('questionInput');
+    const sendBtn        = document.getElementById('sendBtn');
+    const topbarRole     = document.getElementById('topbarRole');
+    const topbarModel    = document.getElementById('topbarModel');
+    const helpToggle     = document.getElementById('helpToggle');
+    const helpPanel      = document.getElementById('helpPanel');
+    const helpClose      = document.getElementById('helpClose');
+
+    // ─── Load models ─────────────────────────────────────────
+    async function loadModels() {
+      try {
+        const res = await fetch('/api/models');
+        const models = await res.json();
+        modelSelect.innerHTML = '';
+        if (models.length === 0) {
+          modelSelect.innerHTML = '<option value="">Нет моделей</option>';
+        } else {
+          models.forEach(m => {
+            const opt = document.createElement('option');
+            opt.value = m; opt.textContent = m;
+            modelSelect.appendChild(opt);
+          });
+          currentModel = models[0];
+          updateTopbar();
+          showActiveBadge(currentModel);
+        }
+      } catch {
+        modelSelect.innerHTML = '<option value="">Ошибка подключения</option>';
+      }
+    }
+
+    modelSelect.addEventListener('change', () => {
+      currentModel = modelSelect.value;
+      updateTopbar();
+      showActiveBadge(currentModel);
+    });
+
+    function showActiveBadge(name) {
+      if (name) {
+        activeModel.textContent = '✓ ' + name;
+        activeModel.style.display = 'block';
+      } else {
+        activeModel.style.display = 'none';
+      }
+    }
+
+    // ─── Roles ───────────────────────────────────────────────
+    roleList.querySelectorAll('.role-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        roleList.querySelectorAll('.role-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentRole = btn.dataset.role;
+        updateTopbar();
+      });
+    });
+
+    function updateTopbar() {
+      topbarRole.textContent = roleNames[currentRole] || currentRole;
+      topbarModel.textContent = currentModel || 'нет модели';
+    }
+
+    // ─── Context / char counter ──────────────────────────────
+    contextText.addEventListener('input', () => {
+      const len = contextText.value.length;
+      charCounter.textContent = len.toLocaleString('ru') + ' симв.';
+      checkWarning();
+    });
+
+    clearContextBtn.addEventListener('click', () => {
+      contextText.value = '';
+      charCounter.textContent = '0 симв.';
+      checkWarning();
+    });
+
+    onlyContext.addEventListener('change', checkWarning);
+
+    function checkWarning() {
+      noTextWarning.style.display =
+        (onlyContext.checked && contextText.value.trim() === '') ? 'block' : 'none';
+    }
+
+    // ─── File upload ─────────────────────────────────────────
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = e => {
+        contextText.value = e.target.result;
+        charCounter.textContent = e.target.result.length.toLocaleString('ru') + ' симв.';
+        checkWarning();
+      };
+      reader.readAsText(file, 'utf-8');
+      fileInput.value = '';
+    });
+
+    // ─── Clear history ────────────────────────────────────────
+    clearHistoryBtn.addEventListener('click', async () => {
+      if (!confirm('Очистить всю историю диалога?')) return;
+      await fetch('/api/clear_history', { method: 'POST' });
+      chatArea.innerHTML = '';
+      chatArea.appendChild(chatEmpty);
+      chatEmpty.style.display = 'flex';
+    });
+
+    // ─── Help ─────────────────────────────────────────────────
+    helpToggle.addEventListener('click', () => {
+      helpPanel.style.display = helpPanel.style.display === 'none' ? 'block' : 'none';
+    });
+    helpClose.addEventListener('click', () => { helpPanel.style.display = 'none'; });
+
+    // ─── Auto-resize textarea ────────────────────────────────
+    questionInput.addEventListener('input', () => {
+      questionInput.style.height = 'auto';
+      questionInput.style.height = Math.min(questionInput.scrollHeight, 140) + 'px';
+    });
+
+    questionInput.addEventListener('keydown', e => {
+      if (e.ctrlKey && e.key === 'Enter') sendMessage();
+    });
+    sendBtn.addEventListener('click', sendMessage);
+
+    // ─── Chat rendering ───────────────────────────────────────
+    function escapeHtml(text) {
+      return text
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function formatMessage(text) {
+      // Code blocks
+      text = text.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) =>
+        `<pre><code class="lang-${lang || 'text'}">${escapeHtml(code.trim())}</code></pre>`
+      );
+      // Inline code
+      text = text.replace(/`([^`]+)`/g, '<code class="inline">$1</code>');
+      // Bold
+      text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      // Line breaks (outside pre)
+      text = text.replace(/\n/g, '<br/>');
+      return text;
+    }
+
+    function appendMessage(role, content, meta) {
+      chatEmpty.style.display = 'none';
+      const wrap = document.createElement('div');
+      wrap.className = `msg msg-${role}`;
+
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+
+      if (role === 'user') {
+        bubble.innerHTML = `<p>${escapeHtml(content)}</p>`;
+      } else {
+        bubble.innerHTML = formatMessage(content);
+      }
+
+      if (meta) {
+        const metaEl = document.createElement('div');
+        metaEl.className = 'msg-meta';
+        metaEl.textContent = meta;
+        bubble.appendChild(metaEl);
+      }
+
+      wrap.appendChild(bubble);
+      chatArea.appendChild(wrap);
+      chatArea.scrollTop = chatArea.scrollHeight;
+      return wrap;
+    }
+
+    function appendTyping() {
+      chatEmpty.style.display = 'none';
+      const wrap = document.createElement('div');
+      wrap.className = 'msg msg-assistant';
+      wrap.innerHTML = `<div class="bubble typing-bubble">
+        <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+      </div>`;
+      chatArea.appendChild(wrap);
+      chatArea.scrollTop = chatArea.scrollHeight;
+      return wrap;
+    }
+
+    // ─── Send ─────────────────────────────────────────────────
+    async function sendMessage() {
+      const question = questionInput.value.trim();
+      if (!question) return;
+      if (!currentModel) { alert('Выберите модель'); return; }
+      if (onlyContext.checked && contextText.value.trim() === '') {
+        noTextWarning.style.display = 'block';
+        return;
+      }
+
+      appendMessage('user', question, null);
+      questionInput.value = '';
+      questionInput.style.height = 'auto';
+      sendBtn.disabled = true;
+
+      const typing = appendTyping();
+
+      try {
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question,
+            context_text: contextText.value,
+            model: currentModel,
+            role: currentRole,
+            only_context: onlyContext.checked
+          })
+        });
+
+        const data = await res.json();
+        typing.remove();
+
+        if (res.ok) {
+          appendMessage('assistant', data.answer, `${data.role_name} · ${data.model}`);
+        } else {
+          appendMessage('assistant', `⚠️ ${data.error || 'Неизвестная ошибка'}`, null);
+        }
+      } catch (err) {
+        typing.remove();
+        appendMessage('assistant', '❌ Ошибка соединения с сервером.', null);
+      } finally {
+        sendBtn.disabled = false;
+        questionInput.focus();
+      }
+    }
+
+    // ─── Init ────────────────────────────────────────────────
+    loadModels();
+    updateTopbar();
+  </script>
+</body>
+</html>
